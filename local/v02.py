@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from http.server import ThreadingHTTPServer
 
 import app
+from receipt_layout import parse_page
 
 MAX_BYTES = 15 * 1024 * 1024
 CENT = Decimal("0.01")
@@ -107,6 +108,17 @@ def extract_text(raw, ext):
         return ocr(img.convert("RGB"))
 
 
+def layout_preview(raw, ext):
+    if ext != ".pdf":
+        return {}
+    import pymupdf
+    with pymupdf.open(stream=raw, filetype="pdf") as doc:
+        if doc.needs_pass or len(doc) != 1:
+            return {}
+        page = doc[0]
+        return parse_page(page.get_text("words"), page.rect.width)
+
+
 def migrate():
     with app.connect() as c:
         c.executescript("""
@@ -130,6 +142,8 @@ def migrate():
             SELECT 1 FROM receipt_imports WHERE purchase_id=OLD.id
         ) BEGIN SELECT RAISE(ABORT, 'Compra importada: no eliminar desde el formulario manual'); END;
         """)
+        if "supplier_code" not in {r[1] for r in c.execute("PRAGMA table_info(receipt_lines)")}:
+            c.execute("ALTER TABLE receipt_lines ADD COLUMN supplier_code TEXT NOT NULL DEFAULT ''")
 
 
 def duplicate(c, digest):
@@ -148,6 +162,8 @@ def confirm(d):
     supplier = str(d.get("supplier", "")).strip()
     day = date.fromisoformat(str(d.get("day", ""))).isoformat()
     total = money(d.get("total"))
+    if d.get("purchase_confirmed") is not True:
+        raise ValueError("Confirma que la compra fue pagada y recibida.")
     if not supplier or total <= 0:
         raise ValueError("Indica proveedor e importe total positivo.")
     lines = d.get("items", [])
@@ -156,13 +172,14 @@ def confirm(d):
     clean = []
     for line in lines:
         title = str(line.get("name", "")).strip()
-        qty = int(line.get("qty", 0))
+        qty = app.num(line, "qty", integer=True)
+        supplier_code = str(line.get("code") or "").strip()[:100]
         cost = money(line.get("cost"))
         product_id = int(line.get("product_id") or 0)
         if not title or not 1 <= qty <= 1_000_000 or cost <= 0 or product_id < 0:
             raise ValueError("Revisa nombre, cantidad y costo de cada linea.")
-        clean.append((title, qty, cost, product_id))
-    difference = total - sum((q * cost for _, q, cost, _ in clean), Decimal(0))
+        clean.append((title, qty, cost, product_id, supplier_code))
+    difference = total - sum((q * cost for _, q, cost, _, _ in clean), Decimal(0))
     if difference and d.get("accept_difference") is not True:
         raise ValueError("Los productos no suman el total. Revisa o confirma la diferencia.")
     stored = uuid.uuid4().hex + ext
@@ -179,7 +196,7 @@ def confirm(d):
             pid = c.execute("INSERT INTO purchases(day,supplier,total,note,filename,stored) VALUES(?,?,?,?,?,?)",
                             (day, supplier, float(total), note, name, stored)).lastrowid
             c.execute("INSERT INTO receipt_imports VALUES(?,?)", (pid, digest))
-            for title, qty, cost, product_id in clean:
+            for title, qty, cost, product_id, supplier_code in clean:
                 if product_id:
                     old = c.execute("SELECT stock,cost FROM products WHERE id=?", (product_id,)).fetchone()
                     if old is None:
@@ -191,8 +208,8 @@ def confirm(d):
                 else:
                     product_id = c.execute("INSERT INTO products(name,supplier,cost,stock) VALUES(?,?,?,?)",
                                            (title, supplier, float(cost), qty)).lastrowid
-                c.execute("INSERT INTO receipt_lines(purchase_id,product_id,quantity,unit_cost) VALUES(?,?,?,?)",
-                          (pid, product_id, qty, str(cost)))
+                c.execute("INSERT INTO receipt_lines(purchase_id,product_id,quantity,unit_cost,supplier_code) VALUES(?,?,?,?,?)",
+                          (pid, product_id, qty, str(cost), supplier_code))
                 c.execute("INSERT INTO movements(product_id,day,delta,note) VALUES(?,?,?,?)",
                           (product_id, day, qty, "Compra importada #" + str(pid)))
         return {"ok": True, "id": pid}
@@ -250,7 +267,18 @@ class Handler(app.Handler):
             except Exception as e:
                 text = ""
                 warning = "No se pudo extraer texto: " + str(e)[:300] + ". Puedes completar manualmente."
-            return self.js(dict(suggest(text), text=text, warning=warning))
+            try:
+                layout = layout_preview(raw, ext)
+            except Exception:
+                layout = {}
+            result = suggest(text)
+            if layout.get("items") or layout.get("warning"):
+                result.update(layout)
+            else:
+                result.update({k: v for k, v in layout.items() if k in {"day", "kind"} or k == "total" and v})
+            result["text"] = text
+            result["warning"] = " ".join(filter(None, [warning, result.get("warning", "")]))
+            return self.js(result)
         except (ValueError, KeyError, TypeError, sqlite3.Error, OverflowError) as e:
             return self.js({"error": str(e)}, 400)
         except Exception:

@@ -25,7 +25,7 @@ class TestImport(unittest.TestCase):
 
     def payload(self):
         return dict(filename="fixture.pdf",file=base64.b64encode(b"synthetic").decode(),
-                    supplier="Proveedor ficticio",day="2026-01-01",total="2000",
+                    supplier="Proveedor ficticio",day="2026-01-01",total="2000",purchase_confirmed=True,
                     items=[dict(name="Mazo",qty=2,cost="1000")])
 
     def test_parse(self):

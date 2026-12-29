@@ -10,9 +10,10 @@
     '<label>Proveedor<input id="ri-supplier"></label><label>Fecha<input type="date" id="ri-day"></label>'+
     '<label>Total abonado (ARS)<input type="number" min="0" step="0.01" id="ri-total"></label>'+
     '<details><summary>Texto reconocido</summary><pre id="ri-text" style="white-space:pre-wrap;max-height:300px;overflow:auto"></pre></details>'+
-    '<div style="overflow:auto"><table><thead><tr><th>Producto</th><th>Vincular inventario</th><th>Cantidad</th><th>Costo unitario final</th><th>Subtotal</th><th></th></tr></thead><tbody id="ri-rows"></tbody></table></div>'+
+    '<div style="overflow:auto"><table><thead><tr><th>Producto</th><th>Código proveedor</th><th>Vincular inventario</th><th>Cantidad</th><th>Costo unitario final</th><th>Subtotal</th><th></th></tr></thead><tbody id="ri-rows"></tbody></table></div>'+
     '<button type="button" id="ri-add">Agregar línea</button><p id="ri-sum"></p>'+
     '<label><input type="checkbox" id="ri-difference"> Confirmo diferencia con el total (envío u otros conceptos no asignados al stock)</label>'+
+    '<p id="ri-kind"></p><label><input type="checkbox" id="ri-paid"> Confirmo que la compra fue pagada y la mercadería recibida</label>'+
     '<button type="button" id="ri-save">Confirmar compra y actualizar stock</button></div>';
   section.insertBefore(panel, section.querySelector('.panel'));
   const $r = id => document.getElementById('ri-' + id);
@@ -32,12 +33,30 @@
   }
   function add(item={}) {
     const tr = $r('rows').insertRow();
-    tr.innerHTML = '<td><input class="ri-name" required></td><td><select class="ri-product"></select></td>'+
+    tr.innerHTML = '<td><input class="ri-name" required><div class="ri-pack"></div></td><td><input class="ri-code"></td><td><select class="ri-product"></select></td>'+
       '<td><input class="ri-qty" type="number" min="1" step="1" value="1"></td>'+
       '<td><input class="ri-cost" type="number" min="0.01" step="0.01"></td><td class="ri-sub"></td>'+
       '<td><button type="button">Quitar</button></td>';
     const field = c => tr.querySelector('.ri-' + c);
     field('name').value = item.name || '';
+    field('code').value = item.code || '';
+    if (Number.isInteger(item.pack_hint) && item.pack_hint > 1) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Desglosar bulto x' + item.pack_hint;
+      field('pack').append(b);
+      b.onclick = () => {
+        const q = Number(field('qty').value), cents = Math.round(Number(field('cost').value)*100);
+        if (!Number.isInteger(q) || q < 1 || cents <= 0 || cents % item.pack_hint)
+          return msg('No se puede dividir exactamente en centavos; ajustá la línea manualmente.');
+        if (!window.confirm('¿Vas a vender las unidades de este bulto por separado?')) return;
+        field('qty').value = q * item.pack_hint;
+        field('cost').value = (cents / item.pack_hint / 100).toFixed(2);
+        field('product').value = '';
+        field('pack').textContent = 'Bulto desglosado. Revisá nombre y producto vinculado.';
+        sum();
+      };
+    }
     field('qty').value = item.qty || 1;
     field('cost').value = item.cost || '';
     const select = field('product');
@@ -49,11 +68,11 @@
       const p = D.products.find(p => String(p.id) === select.value);
       if (p) field('name').value = p.name;
     };
-    tr.querySelector('button').onclick = () => { tr.remove(); sum(); };
+    tr.lastElementChild.querySelector('button').onclick = () => { tr.remove(); sum(); };
     tr.oninput = sum;
     sum();
   }
-  function clear() { fileData = null; $r('review').hidden = true; $r('rows').replaceChildren(); $r('difference').checked = false; }
+  function clear() { fileData = null; $r('review').hidden = true; $r('rows').replaceChildren(); $r('difference').checked = false; $r('paid').checked = false; }
   $r('file').onchange = clear;
   $r('total').oninput = sum;
   $r('add').onclick = () => add();
@@ -77,7 +96,8 @@
       await refresh();
       fileData = payload;
       $r('supplier').value = '';
-      $r('day').value = today();
+      $r('day').value = j.day || today();
+      $r('kind').textContent = j.kind === 'presupuesto' ? 'Documento identificado como presupuesto/remito. No es prueba de pago.' : 'Tipo de documento: ' + (j.kind || 'sin identificar');
       $r('total').value = j.total || '';
       $r('text').textContent = j.text;
       $r('review').hidden = false;
@@ -92,6 +112,7 @@
     if (busy || !fileData) return;
     const items = Array.from($r('rows').rows).map(tr => ({
       name:tr.querySelector('.ri-name').value.trim(),
+      code:tr.querySelector('.ri-code').value.trim(),
       product_id:tr.querySelector('.ri-product').value,
       qty:tr.querySelector('.ri-qty').valueAsNumber,
       cost:tr.querySelector('.ri-cost').value
@@ -99,12 +120,13 @@
     if (!$r('supplier').value.trim() || !$r('day').value || !(n($r('total').value)>0) ||
         !items.length || items.some(x=>!x.name||!Number.isInteger(x.qty)||x.qty<1||!(n(x.cost)>0)))
       return msg('Completá proveedor, fecha, total y todas las líneas.');
+    if (!$r('paid').checked) return msg('Confirmá que la compra fue pagada y recibida.');
     if (!window.confirm('¿Registrar esta compra y sumar las cantidades al stock?')) return;
     lock(true);
     try {
       const r = await fetch('/api/receipt-confirm',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({...fileData,supplier:$r('supplier').value,day:$r('day').value,total:$r('total').value,
-          accept_difference:$r('difference').checked,items})});
+          accept_difference:$r('difference').checked,purchase_confirmed:$r('paid').checked,items})});
       const j = await r.json();
       if (!r.ok) throw Error(j.error);
       clear(); $r('file').value = '';

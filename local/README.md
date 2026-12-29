@@ -16,7 +16,10 @@ El parser inicial solo sugiere líneas compatibles con cantidad / descripción /
 
 Las compras importadas no se pueden editar ni eliminar desde el formulario manual; todavía no existe una reversión de compra integrada. Los productos con historial importado no se pueden eliminar. Usá el arranque v0.2, no el anterior, para evitar que el código antiguo intente eliminar el archivo antes de que SQLite rechace la operación.
 
-Sin API de Mercado Libre y sin enviar documentos a terceros. El servidor escucha solo en 127.0.0.1. Esta versión no está validada todavía con facturas reales ni con Windows. No subas datos/, archivos de comprobantes, credenciales ni bases de datos al repositorio.
+Sin API de Mercado Libre y sin enviar documentos a terceros. El servidor escucha solo en 127.0.0.1. El lector por coordenadas fue probado localmente con tres comprobantes PDF de una página; la integración completa y Windows todavía requieren pruebas. No subas datos/, archivos de comprobantes, credenciales ni bases de datos al repositorio.
 
 ## Pruebas
 Desde la carpeta local con app.py, ejecutá `py -3 -m unittest test_receipt_import.py`. Las pruebas de parser y transacciones usan datos ficticios y una base temporal.
+
+## v0.2.1 — Formatos de mayoristas
+El parser `receipt_layout.py` reconoce tres disposiciones de columnas de documentos de una página con texto digital o capa OCR existente, incluyendo cantidades enteras escritas con decimales, formatos monetarios con separadores variados y códigos de proveedor. Verifica subtotales y compara la suma con el total. No aplica correcciones silenciosas a importes. Las descripciones y códigos OCR pueden contener errores. Para imágenes sin capa textual sigue disponible el lector OCR genérico. La sugerencia de bulto se desglosa solo con confirmación explícita y si el costo individual es exacto en centavos. El código del proveedor se conserva en el historial de líneas, separado del SKU propio. Confirmar pago y recepción es obligatorio; el presupuesto no demuestra una compra. No se infieren nombres de proveedores de campos de cliente. Los comprobantes reales y sus datos quedan fuera de GitHub.
